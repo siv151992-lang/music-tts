@@ -26,6 +26,7 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -53,6 +54,7 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
 
     private ListenableFuture<MediaController> controllerFuture;
     private MediaController controller;
+    private List<MediaItem> pendingItems;
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private TextView nowPlaying;
@@ -82,11 +84,6 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
     private final ActivityResultLauncher<String[]> picker = registerForActivityResult(
             new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
                 if (uris == null || uris.isEmpty()) return;
-                if (controller == null) {
-                    Toast.makeText(this, "Player is not ready yet. Wait a second and pick again.",
-                            Toast.LENGTH_LONG).show();
-                    return;
-                }
                 List<MediaItem> items = new ArrayList<>();
                 for (Uri u : uris) {
                     try {
@@ -102,11 +99,22 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
                                     .setTitle(nameOf(u)).build())
                             .build());
                 }
-                controller.setMediaItems(items);
-                controller.prepare();
-                controller.play();
-                Toast.makeText(this, "Loaded " + items.size() + " song(s)", Toast.LENGTH_SHORT).show();
+                playItems(items);
             });
+
+    // Starts the songs now, or as soon as the player connection is ready
+    private void playItems(List<MediaItem> items) {
+        if (controller == null) {
+            pendingItems = items;
+            Toast.makeText(this, "Connecting to the player, music starts in a moment",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        controller.setMediaItems(items);
+        controller.prepare();
+        controller.play();
+        Toast.makeText(this, "Loaded " + items.size() + " song(s)", Toast.LENGTH_SHORT).show();
+    }
 
     private String nameOf(Uri u) {
         try (Cursor c = getContentResolver().query(u, null, null, null, null)) {
@@ -167,7 +175,7 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         sld.addState(new int[]{}, face3d(base, false));
         b.setBackground(sld);
         b.setStateListAnimator(null);
-        b.setAllCaps(false);
+        b.setTransformationMethod(null);
         b.setTextColor(0xFFFFFFFF);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setShadowLayer(2f, 0f, 2f, 0x88000000);
@@ -309,16 +317,19 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         root.addView(test, fullLp());
         root.addView(input);
         root.addView(speak, fullLp());
-        setContentView(root);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
+        connectController();
     }
 
-    @Override
-    protected void onStart() {
-        super.onStart();
+    private void connectController() {
         SessionToken token = new SessionToken(this,
                 new ComponentName(this, PlaybackService.class));
         controllerFuture = new MediaController.Builder(this, token).buildAsync();
         controllerFuture.addListener(() -> {
+            if (isDestroyed()) return;
             try {
                 controller = controllerFuture.get();
                 controller.addListener(new Player.Listener() {
@@ -338,19 +349,15 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
                 if (controller.getMediaMetadata().title != null) {
                     nowPlaying.setText(controller.getMediaMetadata().title);
                 }
+                if (pendingItems != null) {
+                    List<MediaItem> waiting = pendingItems;
+                    pendingItems = null;
+                    playItems(waiting);
+                }
             } catch (Exception e) {
                 Toast.makeText(this, "Player service failed: " + e, Toast.LENGTH_LONG).show();
             }
         }, ContextCompat.getMainExecutor(this));
-    }
-
-    @Override
-    protected void onStop() {
-        if (controllerFuture != null) {
-            MediaController.releaseFuture(controllerFuture);
-            controller = null;
-        }
-        super.onStop();
     }
 
     @Override
@@ -363,10 +370,13 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
                 runOnUiThread(() -> { if (controller != null) controller.setVolume(0.25f); });
             }
             @Override public void onDone(String id) {
-                runOnUiThread(() -> { if (controller != null) controller.setVolume(1f); });
+                if (id != null && id.equals(lastUtt)) restoreMusicVolume();
+            }
+            @Override public void onStop(String id, boolean interrupted) {
+                if (id != null && id.equals(lastUtt)) restoreMusicVolume();
             }
             @Override public void onError(String id) {
-                runOnUiThread(() -> { if (controller != null) controller.setVolume(1f); });
+                restoreMusicVolume();
             }
         });
         refreshVoices();
@@ -432,6 +442,33 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         }
     }
 
+    private volatile String lastUtt = "";
+
+    private void restoreMusicVolume() {
+        runOnUiThread(() -> { if (controller != null) controller.setVolume(1f); });
+    }
+
+    // Long text is split into parts, because the speech engine has a maximum input length
+    private void speakInParts(String text) {
+        int max = Math.max(500, Math.min(TextToSpeech.getMaxSpeechInputLength(), 3000));
+        List<String> parts = new ArrayList<>();
+        String rest = text;
+        while (rest.length() > max) {
+            int cut = rest.lastIndexOf(' ', max);
+            if (cut <= 0) cut = max;
+            parts.add(rest.substring(0, cut).trim());
+            rest = rest.substring(cut).trim();
+        }
+        if (!rest.isEmpty()) parts.add(rest);
+        String stamp = "utt_" + System.nanoTime() + "_";
+        lastUtt = stamp + (parts.size() - 1);
+        for (int i = 0; i < parts.size(); i++) {
+            tts.speak(parts.get(i),
+                    i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
+                    null, stamp + i);
+        }
+    }
+
     private void speakText(String text) {
         if (!ttsReady || text.isEmpty()) return;
         int r = tts.setLanguage(locales[langIndex]);
@@ -450,11 +487,15 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         // Two different saved voices: use them as they are.
         // Otherwise shift pitch strongly so Male and Female still sound different.
         tts.setPitch(distinct ? 1.0f : (male ? 0.7f : 1.2f));
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "utt1");
+        speakInParts(text);
     }
 
     @Override
     protected void onDestroy() {
+        if (controllerFuture != null) {
+            MediaController.releaseFuture(controllerFuture);
+            controller = null;
+        }
         if (tts != null) {
             tts.stop();
             tts.shutdown();
