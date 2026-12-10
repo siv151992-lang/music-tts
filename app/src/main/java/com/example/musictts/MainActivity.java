@@ -36,6 +36,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.session.MediaController;
 import androidx.media3.session.SessionToken;
@@ -70,14 +71,28 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
     private boolean male = false;
     private final List<Voice> voiceList = new ArrayList<>();
 
+    // Accept every audio type, plus files Android labels as ogg/flac/unknown, and audio inside video containers
+    private static final String[] AUDIO_TYPES = {
+            "audio/*", "application/ogg", "application/x-ogg", "application/flac",
+            "application/x-flac", "application/octet-stream", "video/*"};
+
     private final ActivityResultLauncher<String> notifPermission =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> { });
 
     private final ActivityResultLauncher<String[]> picker = registerForActivityResult(
             new ActivityResultContracts.OpenMultipleDocuments(), uris -> {
-                if (uris == null || uris.isEmpty() || controller == null) return;
+                if (uris == null || uris.isEmpty()) return;
+                if (controller == null) {
+                    Toast.makeText(this, "Player is not ready yet. Wait a second and pick again.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
                 List<MediaItem> items = new ArrayList<>();
                 for (Uri u : uris) {
+                    try {
+                        getContentResolver().takePersistableUriPermission(
+                                u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Exception ignored) { }
                     items.add(new MediaItem.Builder()
                             .setUri(u)
                             .setMediaId(u.toString())
@@ -90,6 +105,7 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
                 controller.setMediaItems(items);
                 controller.prepare();
                 controller.play();
+                Toast.makeText(this, "Loaded " + items.size() + " song(s)", Toast.LENGTH_SHORT).show();
             });
 
     private String nameOf(Uri u) {
@@ -202,7 +218,7 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
 
         Button pick = new Button(this);
         pick.setText("Pick songs");
-        pick.setOnClickListener(v -> picker.launch(new String[]{"audio/*"}));
+        pick.setOnClickListener(v -> picker.launch(AUDIO_TYPES));
 
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.HORIZONTAL);
@@ -310,12 +326,20 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
                     public void onMediaMetadataChanged(MediaMetadata m) {
                         if (m.title != null) nowPlaying.setText(m.title);
                     }
+
+                    @Override
+                    public void onPlayerError(PlaybackException error) {
+                        Toast.makeText(MainActivity.this,
+                                "Can't play this file: " + error.getErrorCodeName()
+                                        + " - " + error.getMessage(),
+                                Toast.LENGTH_LONG).show();
+                    }
                 });
                 if (controller.getMediaMetadata().title != null) {
                     nowPlaying.setText(controller.getMediaMetadata().title);
                 }
             } catch (Exception e) {
-                Toast.makeText(this, "Player service failed", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Player service failed: " + e, Toast.LENGTH_LONG).show();
             }
         }, ContextCompat.getMainExecutor(this));
     }
