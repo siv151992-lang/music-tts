@@ -10,6 +10,7 @@ import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
 import android.view.View;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -33,8 +34,10 @@ import androidx.media3.session.SessionToken;
 import com.google.common.util.concurrent.ListenableFuture;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class MainActivity extends AppCompatActivity implements TextToSpeech.OnInitListener {
 
@@ -43,11 +46,18 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
     private TextToSpeech tts;
     private boolean ttsReady = false;
     private TextView nowPlaying;
+    private Spinner voiceSpinner;
 
     private final String[] names = {"English (India)", "Hindi", "Tamil"};
     private final Locale[] locales = {
             new Locale("en", "IN"), new Locale("hi", "IN"), new Locale("ta", "IN")};
-    private Locale current = locales[0];
+    private final String[] samples = {
+            "Hello, this is a sample of this voice.",
+            "\u0928\u092e\u0938\u094d\u0924\u0947, \u092f\u0939 \u0906\u0935\u093e\u091c\u093c \u0915\u093e \u0928\u092e\u0942\u0928\u093e \u0939\u0948\u0964",
+            "\u0bb5\u0ba3\u0b95\u0bcd\u0b95\u0bae\u0bcd, \u0b87\u0ba4\u0bc1 \u0b92\u0bb0\u0bc1 \u0b95\u0bc1\u0bb0\u0bb2\u0bcd \u0bae\u0bc1\u0ba9\u0bcd\u0ba9\u0bcb\u0b9f\u0bcd\u0b9f\u0bae\u0bcd."};
+    private int langIndex = 0;
+    private final List<Voice> voiceList = new ArrayList<>();
+    private int voiceIndex = 0;
 
     private final ActivityResultLauncher<String> notifPermission =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> { });
@@ -122,27 +132,48 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
             if (controller.isPlaying()) controller.pause(); else controller.play();
         });
 
+        TextView langLabel = new TextView(this);
+        langLabel.setText("Language");
         Spinner lang = new Spinner(this);
         lang.setAdapter(new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_dropdown_item, names));
         lang.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> a, View v, int pos, long id) {
-                current = locales[pos];
+                langIndex = pos;
+                refreshVoices();
             }
             @Override public void onNothingSelected(AdapterView<?> a) { }
         });
+
+        TextView voiceLabel = new TextView(this);
+        voiceLabel.setText("Voice (try each one: Indian male and female voices are listed here)");
+        voiceSpinner = new Spinner(this);
+        voiceSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> a, View v, int pos, long id) {
+                voiceIndex = pos;
+            }
+            @Override public void onNothingSelected(AdapterView<?> a) { }
+        });
+
+        Button test = new Button(this);
+        test.setText("Test this voice");
+        test.setOnClickListener(v -> speakText(samples[langIndex]));
 
         EditText input = new EditText(this);
         input.setHint("Type text to speak");
 
         Button speak = new Button(this);
         speak.setText("Speak");
-        speak.setOnClickListener(v -> speak(input.getText().toString().trim()));
+        speak.setOnClickListener(v -> speakText(input.getText().toString().trim()));
 
         root.addView(nowPlaying);
         root.addView(pick);
         root.addView(controls);
+        root.addView(langLabel);
         root.addView(lang);
+        root.addView(voiceLabel);
+        root.addView(voiceSpinner);
+        root.addView(test);
         root.addView(input);
         root.addView(speak);
         setContentView(root);
@@ -197,15 +228,52 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
                 runOnUiThread(() -> { if (controller != null) controller.setVolume(1f); });
             }
         });
+        refreshVoices();
     }
 
-    private void speak(String text) {
+    // Fill the voice dropdown with every installed Indian voice for the chosen language
+    private void refreshVoices() {
+        if (!ttsReady || voiceSpinner == null) return;
+        voiceList.clear();
+        List<String> labels = new ArrayList<>();
+        try {
+            Set<Voice> all = tts.getVoices();
+            if (all != null) {
+                String lang = locales[langIndex].getLanguage();
+                List<Voice> found = new ArrayList<>();
+                for (Voice v : all) {
+                    Locale l = v.getLocale();
+                    if (l != null && l.getLanguage().equals(lang) && "IN".equalsIgnoreCase(l.getCountry())) {
+                        found.add(v);
+                    }
+                }
+                Collections.sort(found, (a, b) -> a.getName().compareTo(b.getName()));
+                voiceList.addAll(found);
+            }
+        } catch (Exception ignored) { }
+
+        int n = 1;
+        for (Voice v : voiceList) {
+            labels.add("Voice " + n + (v.isNetworkConnectionRequired() ? " (online)" : " (offline)")
+                    + " - " + v.getName());
+            n++;
+        }
+        if (labels.isEmpty()) labels.add("Default voice (none found - install voice data)");
+        voiceSpinner.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_dropdown_item, labels));
+        voiceIndex = 0;
+    }
+
+    private void speakText(String text) {
         if (!ttsReady || text.isEmpty()) return;
-        int r = tts.setLanguage(current);
+        int r = tts.setLanguage(locales[langIndex]);
         if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
             Toast.makeText(this, "Install the voice data for this language", Toast.LENGTH_LONG).show();
             startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
             return;
+        }
+        if (voiceIndex >= 0 && voiceIndex < voiceList.size()) {
+            tts.setVoice(voiceList.get(voiceIndex));
         }
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "utt1");
     }
