@@ -2,7 +2,9 @@ package com.example.musictts;
 
 import android.Manifest;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -17,6 +19,8 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -47,6 +51,7 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
     private boolean ttsReady = false;
     private TextView nowPlaying;
     private Spinner voiceSpinner;
+    private SharedPreferences prefs;
 
     private final String[] names = {"English (India)", "Hindi", "Tamil"};
     private final Locale[] locales = {
@@ -56,8 +61,8 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
             "\u0928\u092e\u0938\u094d\u0924\u0947, \u092f\u0939 \u0906\u0935\u093e\u091c\u093c \u0915\u093e \u0928\u092e\u0942\u0928\u093e \u0939\u0948\u0964",
             "\u0bb5\u0ba3\u0b95\u0bcd\u0b95\u0bae\u0bcd, \u0b87\u0ba4\u0bc1 \u0b92\u0bb0\u0bc1 \u0b95\u0bc1\u0bb0\u0bb2\u0bcd \u0bae\u0bc1\u0ba9\u0bcd\u0ba9\u0bcb\u0b9f\u0bcd\u0b9f\u0bae\u0bcd."};
     private int langIndex = 0;
+    private boolean male = false;
     private final List<Voice> voiceList = new ArrayList<>();
-    private int voiceIndex = 0;
 
     private final ActivityResultLauncher<String> notifPermission =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> { });
@@ -91,9 +96,14 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         return "Track";
     }
 
+    private String voiceKey() {
+        return "voice_" + locales[langIndex].getLanguage() + (male ? "_male" : "_female");
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("voices", Context.MODE_PRIVATE);
 
         if (Build.VERSION.SDK_INT >= 33) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS);
@@ -145,19 +155,35 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
             @Override public void onNothingSelected(AdapterView<?> a) { }
         });
 
-        TextView voiceLabel = new TextView(this);
-        voiceLabel.setText("Voice (try each one: Indian male and female voices are listed here)");
-        voiceSpinner = new Spinner(this);
-        voiceSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> a, View v, int pos, long id) {
-                voiceIndex = pos;
-            }
-            @Override public void onNothingSelected(AdapterView<?> a) { }
+        TextView genderLabel = new TextView(this);
+        genderLabel.setText("Voice type");
+        RadioGroup gender = new RadioGroup(this);
+        gender.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton rbFemale = new RadioButton(this);
+        rbFemale.setText("Female  ");
+        rbFemale.setId(View.generateViewId());
+        RadioButton rbMale = new RadioButton(this);
+        rbMale.setText("Male");
+        rbMale.setId(View.generateViewId());
+        gender.addView(rbFemale);
+        gender.addView(rbMale);
+        gender.check(rbFemale.getId());
+        gender.setOnCheckedChangeListener((g, checkedId) -> {
+            male = (checkedId == rbMale.getId());
+            applyGender();
         });
 
+        TextView voiceLabel = new TextView(this);
+        voiceLabel.setText("Set up once: choose Female or Male above, pick a voice that sounds right "
+                + "below, then tap \"Test and save voice\". After that, just switch Male/Female.");
+        voiceSpinner = new Spinner(this);
+
         Button test = new Button(this);
-        test.setText("Test this voice");
-        test.setOnClickListener(v -> speakText(samples[langIndex]));
+        test.setText("Test and save voice");
+        test.setOnClickListener(v -> {
+            saveCurrentVoice();
+            speakText(samples[langIndex]);
+        });
 
         EditText input = new EditText(this);
         input.setHint("Type text to speak");
@@ -171,6 +197,8 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         root.addView(controls);
         root.addView(langLabel);
         root.addView(lang);
+        root.addView(genderLabel);
+        root.addView(gender);
         root.addView(voiceLabel);
         root.addView(voiceSpinner);
         root.addView(test);
@@ -231,11 +259,10 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         refreshVoices();
     }
 
-    // Fill the voice dropdown with every installed Indian voice for the chosen language
+    // Fill the dropdown with every installed Indian voice for the chosen language
     private void refreshVoices() {
         if (!ttsReady || voiceSpinner == null) return;
         voiceList.clear();
-        List<String> labels = new ArrayList<>();
         try {
             Set<Voice> all = tts.getVoices();
             if (all != null) {
@@ -252,16 +279,38 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
             }
         } catch (Exception ignored) { }
 
+        List<String> labels = new ArrayList<>();
         int n = 1;
         for (Voice v : voiceList) {
-            labels.add("Voice " + n + (v.isNetworkConnectionRequired() ? " (online)" : " (offline)")
-                    + " - " + v.getName());
+            labels.add("Voice " + n + (v.isNetworkConnectionRequired() ? " (online)" : " (offline)"));
             n++;
         }
         if (labels.isEmpty()) labels.add("Default voice (none found - install voice data)");
         voiceSpinner.setAdapter(new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_dropdown_item, labels));
-        voiceIndex = 0;
+        applyGender();
+    }
+
+    // Select the voice saved for Male/Female (if any)
+    private void applyGender() {
+        if (voiceSpinner == null) return;
+        String saved = prefs.getString(voiceKey(), null);
+        if (saved == null) return;
+        for (int i = 0; i < voiceList.size(); i++) {
+            if (voiceList.get(i).getName().equals(saved)) {
+                voiceSpinner.setSelection(i);
+                return;
+            }
+        }
+    }
+
+    private void saveCurrentVoice() {
+        int pos = voiceSpinner.getSelectedItemPosition();
+        if (pos >= 0 && pos < voiceList.size()) {
+            prefs.edit().putString(voiceKey(), voiceList.get(pos).getName()).apply();
+            Toast.makeText(this, "Saved as " + (male ? "Male" : "Female")
+                    + " voice for " + names[langIndex], Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void speakText(String text) {
@@ -272,9 +321,13 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
             startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
             return;
         }
-        if (voiceIndex >= 0 && voiceIndex < voiceList.size()) {
-            tts.setVoice(voiceList.get(voiceIndex));
+        boolean assigned = prefs.getString(voiceKey(), null) != null;
+        int pos = voiceSpinner.getSelectedItemPosition();
+        if (pos >= 0 && pos < voiceList.size()) {
+            tts.setVoice(voiceList.get(pos));
         }
+        // If no voice was saved yet, shift pitch so Male/Female still sound different
+        tts.setPitch(assigned ? 1.0f : (male ? 0.75f : 1.1f));
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "utt1");
     }
 
