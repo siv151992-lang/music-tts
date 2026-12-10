@@ -6,6 +6,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -51,6 +56,7 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
     private boolean ttsReady = false;
     private TextView nowPlaying;
     private Spinner voiceSpinner;
+    private TextView voiceInfo;
     private SharedPreferences prefs;
 
     private final String[] names = {"English (India)", "Hindi", "Tamil"};
@@ -96,8 +102,82 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         return "Track";
     }
 
+    // ---------- 3D classic button styling ----------
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private int lighten(int c, float t) {
+        int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+        r = (int) (r + (255 - r) * t);
+        g = (int) (g + (255 - g) * t);
+        b = (int) (b + (255 - b) * t);
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    private int darken(int c, float f) {
+        int r = (int) (((c >> 16) & 0xFF) * f);
+        int g = (int) (((c >> 8) & 0xFF) * f);
+        int b = (int) ((c & 0xFF) * f);
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+
+    // A raised key: dark bottom edge plus a glossy face. Pressing pushes the face down.
+    private Drawable face3d(int base, boolean pressed) {
+        float r = dp(10);
+        int depth = dp(5);
+        GradientDrawable edge = new GradientDrawable();
+        edge.setColor(darken(base, 0.55f));
+        edge.setCornerRadius(r);
+
+        GradientDrawable top = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                pressed ? new int[]{base, darken(base, 0.85f)}
+                        : new int[]{lighten(base, 0.35f), base});
+        top.setCornerRadius(r);
+        top.setStroke(dp(1), lighten(base, 0.6f));
+
+        LayerDrawable ld = new LayerDrawable(new Drawable[]{edge, top});
+        if (pressed) {
+            ld.setLayerInset(1, 0, depth, 0, 0);
+        } else {
+            ld.setLayerInset(1, 0, 0, 0, depth);
+        }
+        return ld;
+    }
+
+    private void style3d(Button b, int base) {
+        StateListDrawable sld = new StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_pressed}, face3d(base, true));
+        sld.addState(new int[]{}, face3d(base, false));
+        b.setBackground(sld);
+        b.setStateListAnimator(null);
+        b.setAllCaps(false);
+        b.setTextColor(0xFFFFFFFF);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setShadowLayer(2f, 0f, 2f, 0x88000000);
+        b.setPadding(dp(12), dp(8), dp(12), dp(8) + dp(5));
+    }
+
+    private LinearLayout.LayoutParams fullLp() {
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        l.setMargins(0, dp(6), 0, dp(6));
+        return l;
+    }
+
+    private LinearLayout.LayoutParams weightLp() {
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        l.setMargins(dp(3), dp(6), dp(3), dp(6));
+        return l;
+    }
+
+    private String keyFor(boolean m) {
+        return "voice_" + locales[langIndex].getLanguage() + (m ? "_male" : "_female");
+    }
+
     private String voiceKey() {
-        return "voice_" + locales[langIndex].getLanguage() + (male ? "_male" : "_female");
+        return keyFor(male);
     }
 
     @Override
@@ -132,9 +212,9 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         play.setText("Play/Pause");
         Button next = new Button(this);
         next.setText("Next");
-        controls.addView(prev);
-        controls.addView(play);
-        controls.addView(next);
+        controls.addView(prev, weightLp());
+        controls.addView(play, weightLp());
+        controls.addView(next, weightLp());
         prev.setOnClickListener(v -> { if (controller != null) controller.seekToPreviousMediaItem(); });
         next.setOnClickListener(v -> { if (controller != null) controller.seekToNextMediaItem(); });
         play.setOnClickListener(v -> {
@@ -176,6 +256,7 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         TextView voiceLabel = new TextView(this);
         voiceLabel.setText("Set up once: choose Female or Male above, pick a voice that sounds right "
                 + "below, then tap \"Test and save voice\". After that, just switch Male/Female.");
+        voiceInfo = new TextView(this);
         voiceSpinner = new Spinner(this);
 
         Button test = new Button(this);
@@ -192,18 +273,26 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
         speak.setText("Speak");
         speak.setOnClickListener(v -> speakText(input.getText().toString().trim()));
 
+        style3d(pick, 0xFF2F78C8);
+        style3d(prev, 0xFF5B6B7F);
+        style3d(play, 0xFF2E9E4F);
+        style3d(next, 0xFF5B6B7F);
+        style3d(test, 0xFFE08A1E);
+        style3d(speak, 0xFF7A4FC8);
+
         root.addView(nowPlaying);
-        root.addView(pick);
+        root.addView(pick, fullLp());
         root.addView(controls);
         root.addView(langLabel);
         root.addView(lang);
         root.addView(genderLabel);
         root.addView(gender);
         root.addView(voiceLabel);
+        root.addView(voiceInfo);
         root.addView(voiceSpinner);
-        root.addView(test);
+        root.addView(test, fullLp());
         root.addView(input);
-        root.addView(speak);
+        root.addView(speak, fullLp());
         setContentView(root);
     }
 
@@ -285,6 +374,12 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
             labels.add("Voice " + n + (v.isNetworkConnectionRequired() ? " (online)" : " (offline)"));
             n++;
         }
+        if (voiceList.size() >= 2) {
+            voiceInfo.setText("Indian voices found: " + voiceList.size());
+        } else {
+            voiceInfo.setText("Only " + voiceList.size() + " Indian voice found, so Male/Female uses "
+                    + "pitch change. Install more voice data for a real male and female voice.");
+        }
         if (labels.isEmpty()) labels.add("Default voice (none found - install voice data)");
         voiceSpinner.setAdapter(new ArrayAdapter<>(this,
                 android.R.layout.simple_spinner_dropdown_item, labels));
@@ -321,13 +416,16 @@ public class MainActivity extends AppCompatActivity implements TextToSpeech.OnIn
             startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
             return;
         }
-        boolean assigned = prefs.getString(voiceKey(), null) != null;
+        String mv = prefs.getString(keyFor(true), null);
+        String fv = prefs.getString(keyFor(false), null);
+        boolean distinct = mv != null && fv != null && !mv.equals(fv);
         int pos = voiceSpinner.getSelectedItemPosition();
         if (pos >= 0 && pos < voiceList.size()) {
             tts.setVoice(voiceList.get(pos));
         }
-        // If no voice was saved yet, shift pitch so Male/Female still sound different
-        tts.setPitch(assigned ? 1.0f : (male ? 0.75f : 1.1f));
+        // Two different saved voices: use them as they are.
+        // Otherwise shift pitch strongly so Male and Female still sound different.
+        tts.setPitch(distinct ? 1.0f : (male ? 0.7f : 1.2f));
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "utt1");
     }
 
